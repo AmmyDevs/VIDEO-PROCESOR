@@ -10,6 +10,9 @@ interface AppState {
   fps: number;
   objectCount: number;
   tracks: Track[];
+  // Backend health — polled independently of any session
+  backendOnline: boolean;
+  setBackendOnline: (online: boolean) => void;
   setSession: (id: string, name: string) => void;
   setStatus: (status: ConnectionStatus) => void;
   setError: (error: string | null) => void;
@@ -20,7 +23,7 @@ interface AppState {
 
 const initial: Pick<
   AppState,
-  "sessionId" | "filename" | "status" | "error" | "config" | "fps" | "objectCount" | "tracks"
+  "sessionId" | "filename" | "status" | "error" | "config" | "fps" | "objectCount" | "tracks" | "backendOnline"
 > = {
   sessionId: null,
   filename: null,
@@ -30,10 +33,12 @@ const initial: Pick<
   fps: 0,
   objectCount: 0,
   tracks: [],
+  backendOnline: false,
 };
 
 export const useStore = create<AppState>((set) => ({
   ...initial,
+  setBackendOnline: (backendOnline) => set({ backendOnline }),
   setSession: (sessionId, filename) =>
     set({ sessionId, filename, status: "connected", error: null }),
   setStatus: (status) => set({ status }),
@@ -44,3 +49,4 @@ export const useStore = create<AppState>((set) => ({
     set({ fps, objectCount, tracks }),
   reset: () => set({ ...initial }),
 }));
+

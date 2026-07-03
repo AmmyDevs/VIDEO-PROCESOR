@@ -1,13 +1,14 @@
 import { useEffect, useRef, useCallback } from "react";
 import { useStore } from "../store";
-import { DetectionSocket } from "../services/ws";
-
-const socket = new DetectionSocket();
+import { socket } from "../services/socket";
 
 export function CanvasPanel() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  // Track whether we've sent "start" so we don't resend on config-only changes
+  const isStreamingRef = useRef(false);
+
   const sessionId = useStore((s) => s.sessionId);
   const status = useStore((s) => s.status);
   const config = useStore((s) => s.config);
@@ -39,7 +40,7 @@ export function CanvasPanel() {
     img.src = url;
   }, []);
 
-  // Connect once when sessionId is set — never re-run on status change
+  // ── Connect once when sessionId is set ──────────────────────────────────────
   useEffect(() => {
     if (!sessionId) return;
 
@@ -51,7 +52,13 @@ export function CanvasPanel() {
       setError(msg);
     });
     socket.onStatus((connected) => {
-      if (!connected) {
+      if (connected) {
+        // WS is open — if we were asked to detect, send start now
+        if (isStreamingRef.current) {
+          socket.start(config);
+        }
+      } else {
+        isStreamingRef.current = false;
         setStatus("disconnected");
       }
     });
@@ -59,23 +66,49 @@ export function CanvasPanel() {
     socket.connect(sessionId);
 
     return () => {
+      isStreamingRef.current = false;
       socket.disconnect();
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
       }
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
-  // Send start/stop without reconnecting
+  // ── React to status changes only (not config) ───────────────────────────────
   useEffect(() => {
     if (status === "detecting") {
+      isStreamingRef.current = true;
       socket.start(config);
     } else if (status === "connected") {
-      socket.stop();
+      if (isStreamingRef.current) {
+        isStreamingRef.current = false;
+        socket.stop();
+      }
     }
-  }, [status, config]);
+    // Only trigger on status change; config changes send updated params only when already detecting
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  // ── Live config update while streaming ─────────────────────────────────────
+  useEffect(() => {
+    if (status === "detecting" && isStreamingRef.current) {
+      // Re-send start with the new config (backend handles hot-reload)
+      socket.start(config);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config]);
+
+  // ── Overlay label ────────────────────────────────────────────────────────────
+  const overlayText =
+    status === "connected"
+      ? "Ready — press Start"
+      : status === "disconnected"
+      ? "Disconnected"
+      : status === "error"
+      ? "Error — check the error panel"
+      : "Connecting to backend...";
 
   return (
     <div className="flex-1 flex items-center justify-center bg-sahara-700 rounded-xl overflow-hidden min-h-[300px] relative">
@@ -85,13 +118,10 @@ export function CanvasPanel() {
       />
       {status !== "detecting" && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-          <p className="text-sahara-200/60 text-sm font-medium">
-            {status === "connected" ? "Ready — press Start" : "Connecting..."}
-          </p>
+          <p className="text-sahara-200/60 text-sm font-medium">{overlayText}</p>
         </div>
       )}
     </div>
   );
 }
 
-export { socket };

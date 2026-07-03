@@ -34,8 +34,20 @@ objects_placeholder = st.sidebar.empty()
 tracks_placeholder = st.sidebar.empty()
 track_list_placeholder = st.sidebar.empty()
 
-# ── Input Mode ────────────────────────────────────────────────────
-mode = st.radio("Input source", ["Upload Video", "Live Webcam"], horizontal=True)
+
+# ── Track List Helper ─────────────────────────────────────────────
+def update_track_list(detections):
+    active = [d for d in detections if d.get("track_id") is not None]
+    if not active:
+        track_list_placeholder.caption("No active tracks")
+        return
+    lines = []
+    for d in sorted(active, key=lambda x: x["track_id"]):
+        tid = d["track_id"]
+        label = d["label"]
+        conf = d["confidence"]
+        lines.append(f"**#{tid}** {label} — {conf:.0%}")
+    track_list_placeholder.markdown("\n\n".join(lines))
 
 
 # ── Webcam Transformer ────────────────────────────────────────────
@@ -70,10 +82,13 @@ class DetectionTransformer(VideoTransformerBase):
         if TRACK:
             track_ids = {d.get("track_id") for d in detections if d.get("track_id") is not None}
             tracks_placeholder.metric("Tracks", len(track_ids))
-            _update_track_list(detections)
+            update_track_list(detections)
 
         return av.VideoFrame.from_ndarray(annotated, format="bgr24")
 
+
+# ── Input Mode ────────────────────────────────────────────────────
+mode = st.radio("Input source", ["Upload Video", "Live Webcam"], horizontal=True)
 
 # ── File Upload Mode ──────────────────────────────────────────────
 if mode == "Upload Video":
@@ -124,7 +139,7 @@ if mode == "Upload Video":
                 if TRACK:
                     track_ids = {d.get("track_id") for d in detections if d.get("track_id") is not None}
                     track_count = len(track_ids)
-                    _update_track_list(detections)
+                    update_track_list(detections)
 
                 info_parts = [f"Frame {frame_idx}/{total_frames}", f"{len(detections)} objects"]
                 if TRACK:
@@ -148,22 +163,3 @@ elif mode == "Live Webcam":
         ),
         media_stream_constraints={"video": True, "audio": False},
     )
-
-
-# ── Track List Renderer ───────────────────────────────────────────
-def _update_track_list(detections):
-    if not TRACK:
-        return
-    active = [d for d in detections if d.get("track_id") is not None]
-    if not active:
-        track_list_placeholder.caption("No active tracks")
-        return
-
-    lines = []
-    for d in sorted(active, key=lambda x: x["track_id"]):
-        tid = d["track_id"]
-        label = d["label"]
-        conf = d["confidence"]
-        lines.append(f"**#{tid}** {label} — {conf:.0%}")
-
-    track_list_placeholder.markdown("\n\n".join(lines))

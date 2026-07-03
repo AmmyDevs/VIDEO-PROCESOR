@@ -13,8 +13,10 @@ const SAMPLES = [
 
 export function SampleVideos({ onFileSelect }: SampleVideosProps) {
   const setStatus = useStore((s) => s.setStatus);
+  const backendOnline = useStore((s) => s.backendOnline);
 
   const loadSample = async (name: string) => {
+    if (!backendOnline) return;
     try {
       setStatus("uploading");
       const res = await fetch(`/sample_videos/${name}`);
@@ -35,7 +37,13 @@ export function SampleVideos({ onFileSelect }: SampleVideosProps) {
           <button
             key={s.name}
             onClick={() => loadSample(s.name)}
-            className="px-3 py-1 text-xs rounded-full border border-sahara-200 text-sahara-600 hover:bg-sahara-100 hover:border-sahara-300 transition-colors"
+            disabled={!backendOnline}
+            title={backendOnline ? `Load ${s.label}` : "Backend is offline"}
+            className={`px-3 py-1 text-xs rounded-full border transition-colors ${
+              backendOnline
+                ? "border-sahara-200 text-sahara-600 hover:bg-sahara-100 hover:border-sahara-300 cursor-pointer"
+                : "border-sahara-100 text-sahara-300 cursor-not-allowed opacity-50"
+            }`}
           >
             {s.label}
           </button>

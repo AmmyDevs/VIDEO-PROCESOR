@@ -15,14 +15,23 @@ export default defineConfig({
         target: "http://localhost:8000",
         changeOrigin: true,
       },
+      "/health": {
+        target: "http://localhost:8000",
+        changeOrigin: true,
+      },
+      "/sample_videos": {
+        target: "http://localhost:8000",
+        changeOrigin: true,
+      },
       "/docs": {
         target: "http://localhost:8000",
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://localhost:8000",
+        target: "http://localhost:8000",
         ws: true,
         rewriteWsOrigin: true,
+        changeOrigin: true,
       },
     },
   },

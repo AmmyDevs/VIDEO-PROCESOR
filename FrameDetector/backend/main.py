@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -11,23 +12,44 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+SAMPLE_DIR = Path(__file__).parent / "sample_videos"
+SAMPLE_DIR.mkdir(exist_ok=True)
+
 from detector import detect_and_track
 from utils import draw_detections, encode_jpeg
 
-app = FastAPI(title="Model B — Object Detection + Tracking")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger(__name__)
 
+app = FastAPI(title="FrameDetector — Object Detection + Tracking")
+
+# Local development: permit all origins so Vite proxy and direct calls both work.
+# allow_credentials MUST stay False when allow_origins=["*"] (browser security rule).
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=False,
 )
 
-UPLOAD_DIR = Path("/tmp/model_b_uploads")
+# Serve sample videos as static files so frontend can fetch /sample_videos/<name>
+app.mount("/sample_videos", StaticFiles(directory=str(SAMPLE_DIR)), name="sample_videos")
+
+UPLOAD_DIR = Path("/tmp/framedetector_uploads")
 UPLOAD_DIR.mkdir(exist_ok=True)
 
 sessions: dict[str, Path] = {}
 
+
+# ─── Health ────────────────────────────────────────────────────────────────────
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "sessions": len(sessions)}
+
+
+# ─── Upload ────────────────────────────────────────────────────────────────────
 
 @app.post("/upload")
 async def upload_video(file: UploadFile):
@@ -36,7 +58,7 @@ async def upload_video(file: UploadFile):
     if ext not in allowed:
         return JSONResponse(
             status_code=400,
-            content={"error": f"Invalid format '{ext}'. Allowed: {allowed}"},
+            content={"error": f"Invalid format '{ext}'. Allowed: {sorted(allowed)}"},
         )
 
     session_id = uuid.uuid4().hex[:8]
@@ -44,10 +66,11 @@ async def upload_video(file: UploadFile):
     content = await file.read()
 
     if len(content) > 500 * 1024 * 1024:
-        return JSONResponse(status_code=413, content={"error": "File too large (max 500MB)"})
+        return JSONResponse(status_code=413, content={"error": "File too large (max 500 MB)"})
 
     dest.write_bytes(content)
     sessions[session_id] = dest
+    logger.info("Uploaded '%s' → session %s (%d bytes)", file.filename, session_id, len(content))
 
     return {
         "session_id": session_id,
@@ -57,6 +80,8 @@ async def upload_video(file: UploadFile):
     }
 
 
+# ─── Video download ─────────────────────────────────────────────────────────────
+
 @app.get("/video/{session_id}")
 async def get_video(session_id: str):
     path = sessions.get(session_id)
@@ -65,9 +90,23 @@ async def get_video(session_id: str):
     return FileResponse(path, media_type="video/mp4")
 
 
+# ─── WebSocket streaming ────────────────────────────────────────────────────────
+
+def _read_and_process(cap: cv2.VideoCapture, conf: float) -> tuple[bool, bytes | None, list]:
+    """Blocking: read one frame, run YOLO, encode JPEG. Runs in a thread."""
+    ret, frame = cap.read()
+    if not ret:
+        return False, None, []
+    detections = detect_and_track(frame, conf=conf)
+    annotated = draw_detections(frame, detections)
+    jpeg = encode_jpeg(annotated, quality=80)
+    return True, jpeg, detections
+
+
 @app.websocket("/ws/{session_id}")
 async def websocket_endpoint(websocket: WebSocket, session_id: str):
     await websocket.accept()
+    logger.info("WS connected: session=%s", session_id)
 
     path = sessions.get(session_id)
     if not path or not path.exists():
@@ -77,65 +116,93 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
 
     cap = cv2.VideoCapture(str(path))
     if not cap.isOpened():
-        await websocket.send_json({"type": "error", "message": "Cannot open video"})
+        await websocket.send_json({"type": "error", "message": "Cannot open video file"})
         await websocket.close()
         return
 
+    # State
     running = False
     frame_number = 0
-    fps_timer = time.time()
-    fps = 0.0
     conf = 0.4
     frame_skip = 1
 
+    # FPS tracking — count frames over a rolling 1-second window
+    fps_window_start = time.monotonic()
+    fps_frame_count = 0
+    fps = 0.0
+
     try:
         while True:
+            # ── Waiting for "start" ──────────────────────────────────────────
             if not running:
                 try:
                     msg = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
                     data = json.loads(msg)
                     action = data.get("action")
                     if action == "start":
-                        config = data.get("config", {})
-                        conf = config.get("confidence", 0.4)
-                        frame_skip = config.get("frame_skip", 1)
+                        cfg = data.get("config", {})
+                        conf = float(cfg.get("confidence", 0.4))
+                        frame_skip = int(cfg.get("frame_skip", 1))
                         running = True
-                        fps_timer = time.time()
                         frame_number = 0
-                        continue
-                    if action == "stop":
+                        fps_window_start = time.monotonic()
+                        fps_frame_count = 0
+                        fps = 0.0
+                        logger.info("Session %s: detection started (conf=%.2f, skip=%d)", session_id, conf, frame_skip)
+                    elif action == "stop":
+                        logger.info("Session %s: received stop", session_id)
                         break
                 except asyncio.TimeoutError:
                     continue
+                continue
 
+            # ── Check for control messages (non-blocking) ────────────────────
             try:
-                msg = await asyncio.wait_for(websocket.receive_text(), timeout=0.1)
+                msg = await asyncio.wait_for(websocket.receive_text(), timeout=0.0)
                 data = json.loads(msg)
-                if data.get("action") == "stop":
+                action = data.get("action")
+                if action == "stop":
                     running = False
+                    await websocket.send_json({"type": "stopped"})
+                    logger.info("Session %s: detection stopped", session_id)
                     continue
+                elif action == "start":
+                    # hot-reload config while running
+                    cfg = data.get("config", {})
+                    conf = float(cfg.get("confidence", conf))
+                    frame_skip = int(cfg.get("frame_skip", frame_skip))
             except asyncio.TimeoutError:
                 pass
 
-            ret, frame = cap.read()
-            if not ret:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                continue
-
+            # ── Read + process frame in thread (non-blocking) ────────────────
             frame_number += 1
             if frame_number % frame_skip != 0:
+                # Still advance the cap without processing
+                ret, _ = await asyncio.to_thread(cap.read)
+                if not ret:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    frame_number = 0
                 continue
 
-            detections = detect_and_track(frame, conf=conf)
-            annotated = draw_detections(frame, detections)
-            jpeg = encode_jpeg(annotated, quality=80)
-
-            now = time.time()
-            if now - fps_timer >= 1.0:
-                fps = frame_number / (now - fps_timer + 0.001)
-                fps_timer = now
+            ret, jpeg, detections = await asyncio.to_thread(
+                _read_and_process, cap, conf
+            )
+            if not ret:
+                # Loop video
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                 frame_number = 0
+                continue
 
+            # ── FPS calculation ──────────────────────────────────────────────
+            fps_frame_count += 1
+            now = time.monotonic()
+            elapsed = now - fps_window_start
+            if elapsed >= 1.0:
+                fps = fps_frame_count / elapsed
+                fps_window_start = now
+                fps_frame_count = 0
+
+            # ── Send frame + metadata ────────────────────────────────────────
             await websocket.send_bytes(jpeg)
             await websocket.send_json({
                 "type": "frame_metadata",
@@ -152,22 +219,32 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 ],
             })
 
-    except (WebSocketDisconnect, Exception):
-        pass
+    except WebSocketDisconnect:
+        logger.info("Session %s: client disconnected", session_id)
+    except Exception as exc:
+        logger.exception("Session %s: unhandled error: %s", session_id, exc)
+        try:
+            await websocket.send_json({"type": "error", "message": str(exc)})
+        except Exception:
+            pass
     finally:
         cap.release()
+        logger.info("Session %s: cap released", session_id)
 
+
+# ─── Root ───────────────────────────────────────────────────────────────────────
 
 @app.get("/")
 async def root():
     return HTMLResponse(
         content="""
         <html>
-        <head><title>Model B</title></head>
-        <body style="font-family:monospace;background:#1a1a2e;color:#e0e0e0;padding:40px">
-            <h1>Model B — Object Detection + Tracking</h1>
+        <head><title>FrameDetector</title></head>
+        <body style="font-family:monospace;background:#0f0f17;color:#e0e0e0;padding:40px">
+            <h1>FrameDetector — Object Detection + Tracking</h1>
             <p>Backend running. API docs: <a href="/docs" style="color:#00d4ff">/docs</a></p>
-            <p>WebSocket endpoint: <code>ws://localhost:8000/ws/{session_id}</code></p>
+            <p>Health: <a href="/health" style="color:#00d4ff">/health</a></p>
+            <p>WebSocket: <code>ws://localhost:8000/ws/{session_id}</code></p>
         </body>
         </html>
         """,
@@ -176,4 +253,4 @@ async def root():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")

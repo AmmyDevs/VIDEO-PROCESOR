@@ -11,6 +11,9 @@ export class DetectionSocket {
   private onMetadataCb: MetadataCallback | null = null;
   private onErrorCb: ErrorCallback | null = null;
   private onStatusCb: StatusCallback | null = null;
+  // When we close the WS ourselves (cleanup / reconnect) we do NOT want the
+  // onerror / onclose callbacks to fire error toasts or set "disconnected" state.
+  private intentionalClose = false;
 
   onFrame(cb: FrameCallback): void {
     this.onFrameCb = cb;
@@ -29,11 +32,17 @@ export class DetectionSocket {
   }
 
   connect(sessionId: string): void {
+    // Close any existing socket silently before opening a new one
     if (this.ws) {
+      this.intentionalClose = true;
       this.ws.close();
+      this.ws = null;
     }
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${protocol}//${location.host}/ws/${sessionId}`;
+    this.intentionalClose = false;
+
+    // Direct connection to the FastAPI backend — same localhost, no CORS.
+    // Vite's WS proxy conflicts with its own HMR socket on the same port.
+    const url = `ws://localhost:8000/ws/${sessionId}`;
     this.ws = new WebSocket(url);
 
     this.ws.onopen = () => {
@@ -48,7 +57,7 @@ export class DetectionSocket {
           if (parsed.type === "frame_metadata") {
             this.onMetadataCb?.(parsed as FrameMetadata);
           } else if (parsed.type === "error") {
-            this.onErrorCb?.(parsed.message);
+            this.onErrorCb?.((parsed as { type: string; message: string }).message);
           }
         } catch {
           // ignore non-JSON
@@ -59,12 +68,19 @@ export class DetectionSocket {
     };
 
     this.ws.onclose = () => {
-      this.onStatusCb?.(false);
+      // Only propagate to the UI if this was NOT an intentional close
+      if (!this.intentionalClose) {
+        this.onStatusCb?.(false);
+      }
     };
 
     this.ws.onerror = () => {
-      this.onErrorCb?.("WebSocket connection failed");
-      this.onStatusCb?.(false);
+      // Suppress errors caused by programmatic close (StrictMode cleanup, reconnect).
+      // The browser fires onerror when close() is called on a CONNECTING socket.
+      if (!this.intentionalClose) {
+        this.onErrorCb?.("WebSocket connection failed");
+        this.onStatusCb?.(false);
+      }
     };
   }
 
@@ -89,8 +105,10 @@ export class DetectionSocket {
 
   disconnect(): void {
     if (this.ws) {
+      this.intentionalClose = true;
       this.ws.close();
       this.ws = null;
     }
   }
 }
+
