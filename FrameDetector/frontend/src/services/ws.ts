@@ -1,0 +1,96 @@
+import type { DetectionConfig, FrameMetadata } from "../types";
+
+type FrameCallback = (blob: Blob) => void;
+type MetadataCallback = (data: FrameMetadata) => void;
+type ErrorCallback = (message: string) => void;
+type StatusCallback = (connected: boolean) => void;
+
+export class DetectionSocket {
+  private ws: WebSocket | null = null;
+  private onFrameCb: FrameCallback | null = null;
+  private onMetadataCb: MetadataCallback | null = null;
+  private onErrorCb: ErrorCallback | null = null;
+  private onStatusCb: StatusCallback | null = null;
+
+  onFrame(cb: FrameCallback): void {
+    this.onFrameCb = cb;
+  }
+
+  onMetadata(cb: MetadataCallback): void {
+    this.onMetadataCb = cb;
+  }
+
+  onError(cb: ErrorCallback): void {
+    this.onErrorCb = cb;
+  }
+
+  onStatus(cb: StatusCallback): void {
+    this.onStatusCb = cb;
+  }
+
+  connect(sessionId: string): void {
+    if (this.ws) {
+      this.ws.close();
+    }
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${protocol}//${location.host}/ws/${sessionId}`;
+    this.ws = new WebSocket(url);
+
+    this.ws.onopen = () => {
+      this.onStatusCb?.(true);
+    };
+
+    this.ws.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        try {
+          const parsed: FrameMetadata | { type: string; message: string } =
+            JSON.parse(event.data);
+          if (parsed.type === "frame_metadata") {
+            this.onMetadataCb?.(parsed as FrameMetadata);
+          } else if (parsed.type === "error") {
+            this.onErrorCb?.(parsed.message);
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      } else if (event.data instanceof Blob) {
+        this.onFrameCb?.(event.data);
+      }
+    };
+
+    this.ws.onclose = () => {
+      this.onStatusCb?.(false);
+    };
+
+    this.ws.onerror = () => {
+      this.onErrorCb?.("WebSocket connection failed");
+      this.onStatusCb?.(false);
+    };
+  }
+
+  start(config: DetectionConfig): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(
+      JSON.stringify({
+        action: "start",
+        config: {
+          confidence: config.confidence,
+          frame_skip: config.frameSkip,
+          resolution: config.resolution,
+        },
+      }),
+    );
+  }
+
+  stop(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ action: "stop" }));
+  }
+
+  disconnect(): void {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+  }
+}
