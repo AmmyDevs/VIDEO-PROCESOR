@@ -3,4 +3,4 @@ opencv-python
 streamlit
 streamlit-webrtc
 numpy
-torch torchvision --index-url https://download.pytorch.org/whl/cpu
+av
