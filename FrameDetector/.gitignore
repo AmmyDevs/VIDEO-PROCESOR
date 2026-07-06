@@ -1,0 +1,26 @@
+# Videos (too large for GitHub — use Git LFS or keep local)
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.pytest_cache/
+
+# YOLO weights (auto-downloaded by ultralytics)
+*.pt
+
+# Node
+node_modules/
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Env
+.env
