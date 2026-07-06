@@ -3,6 +3,7 @@ import { cn } from "../../lib/utils";
 interface BadgeProps {
   variant?: "success" | "error" | "warning" | "neutral";
   children: React.ReactNode;
+  id?: string;
 }
 
 const colors = {
@@ -12,9 +13,10 @@ const colors = {
   neutral: "bg-sahara-100 text-sahara-600",
 };
 
-export function Badge({ variant = "neutral", children }: BadgeProps) {
+export function Badge({ variant = "neutral", children, id }: BadgeProps) {
   return (
     <span
+      id={id}
       className={cn(
         "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium",
         colors[variant],

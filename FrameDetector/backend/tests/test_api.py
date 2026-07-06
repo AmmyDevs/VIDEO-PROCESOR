@@ -16,7 +16,7 @@ def test_root_serves_html():
     resp = client.get("/")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
-    assert "Model B" in resp.text
+    assert "FrameDetector" in resp.text
 
 
 def test_docs_endpoint():

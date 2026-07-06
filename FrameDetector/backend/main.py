@@ -232,23 +232,36 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
         logger.info("Session %s: cap released", session_id)
 
 
-# ─── Root ───────────────────────────────────────────────────────────────────────
+# ─── Frontend (Vite build output) ────────────────────────────────────────────────
 
-@app.get("/")
-async def root():
-    return HTMLResponse(
-        content="""
-        <html>
-        <head><title>FrameDetector</title></head>
-        <body style="font-family:monospace;background:#0f0f17;color:#e0e0e0;padding:40px">
-            <h1>FrameDetector — Object Detection + Tracking</h1>
-            <p>Backend running. API docs: <a href="/docs" style="color:#00d4ff">/docs</a></p>
-            <p>Health: <a href="/health" style="color:#00d4ff">/health</a></p>
-            <p>WebSocket: <code>ws://localhost:8000/ws/{session_id}</code></p>
-        </body>
-        </html>
-        """,
-    )
+FRONTEND_DIR = Path(__file__).parent.parent / "frontend" / "dist"
+
+if FRONTEND_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR / "assets")), name="static_assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        file = FRONTEND_DIR / full_path
+        if file.is_file():
+            return FileResponse(file)
+        return FileResponse(FRONTEND_DIR / "index.html")
+else:
+    @app.get("/")
+    async def root_fallback():
+        return HTMLResponse(
+            content="""
+            <html>
+            <head><title>FrameDetector</title></head>
+            <body style="font-family:monospace;background:#0f0f17;color:#e0e0e0;padding:40px">
+                <h1>FrameDetector — Object Detection + Tracking</h1>
+                <p>Backend running. API docs: <a href="/docs" style="color:#00d4ff">/docs</a></p>
+                <p>Health: <a href="/health" style="color:#00d4ff">/health</a></p>
+                <p>WebSocket: <code>ws://localhost:8000/ws/{session_id}</code></p>
+                <p><em>Frontend not built yet. Run <code>cd frontend && bun run build</code></em></p>
+            </body>
+            </html>
+            """,
+        )
 
 
 if __name__ == "__main__":
